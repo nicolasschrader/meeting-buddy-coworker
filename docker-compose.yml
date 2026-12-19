@@ -1,0 +1,28 @@
+# Standalone:  cp .env.example .env  (edit secrets)  &&  docker compose up -d --build
+# Meeting Buddy: point the server at this worker, e.g. in meeting-buddy/server/.env
+#   COWORKER_WORKER_URL=http://localhost:8790      (or http://coworker:8790 on a shared network)
+#   COWORKER_WORKER_SECRET=<same value as WORKER_SECRET below>
+#   COWORKER_PUBLIC_VNC_URL=http://localhost:6080/vnc.html
+#   COWORKER_CALLBACK_URL=<public base URL of the Meeting Buddy server>
+services:
+  coworker:
+    build: .
+    image: meeting-buddy-coworker:latest
+    env_file: .env
+    ports:
+      - "8790:8790"   # control API (Bearer WORKER_SECRET)
+      - "6080:6080"   # noVNC: human login handoff, live view of the desktop
+    volumes:
+      - coworker-data:/data   # Chromium profile (/data/profile) survives restarts
+    shm_size: "1gb"           # Chromium needs more than Docker's 64 MB /dev/shm
+    restart: unless-stopped
+    stop_grace_period: 45s    # time to leave the call and flush callbacks
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8790/healthz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 40s
+      retries: 5
+
+volumes:
+  coworker-data:
