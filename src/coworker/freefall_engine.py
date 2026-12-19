@@ -42,10 +42,11 @@ _QUEUE_MAX = 64  # a flood of wake words must not pile up hours of desktop runs
 _DEFAULT_SCREEN = (1280, 800)
 WAKE_WORDS = ("co-worker", "coworker", "co worker", "buddy", "freefall", "assistent", "assistant")
 LINUX_DESKTOP_HINT = (
+    # Only what works in the image: xdg-open has no URL handler there (the one Chromium is the
+    # Meet browser), and nothing saves produced files to disk.
     "This is a Linux desktop (X11, fluxbox) shared in a Google Meet call. Use ctrl shortcuts. "
-    'open "LibreOffice Calc", open "LibreOffice Writer", open "Chromium" or open "https://..." are '
-    "available. Documents and spreadsheets are produced by tools and saved under /data/work: open "
-    "the produced file instead of retyping it."
+    'open "LibreOffice Calc", open "LibreOffice Writer" and open "Chromium" are available. '
+    "The Chromium window holds the meeting: never navigate its meeting tab away."
 )
 INTERRUPTED_NOTE = (
     "This task was interrupted by a pause after some steps may have run. Re-check the screen and "

@@ -24,6 +24,7 @@ from coworker.x11_executor import X11CommandSink
 
 REPO = Path(__file__).resolve().parents[1]
 GATE_URL = "https://accounts.google.com/v3/signin/challenge/pwd"
+MEET = "https://meet.google.com/abc-defg-hij"
 
 
 @pytest.fixture
@@ -118,7 +119,7 @@ async def test_unreadable_page_text_never_counts_as_no_gate(fast_polls):
 
     page.locator = locator  # type: ignore[assignment]
     driver = driver_on(page, login_timeout_s=0.2)
-    assert await driver._detect(page) == "unknown"
+    assert await driver._detect(page) == "unreadable"
     join = asyncio.create_task(driver.join("https://meet.google.com/abc-defg-hij", "Bot", States()))
     await asyncio.sleep(0.15)
     assert page.automation == []  # no mic/camera click, no name, no "Join now"
@@ -129,31 +130,61 @@ async def test_unreadable_page_text_never_counts_as_no_gate(fast_polls):
 
 async def test_flapping_gate_does_not_restart_the_login_clock_or_navigate(fast_polls):
     page = FakePage()
-    page.show(GATE_URL, "Sign in")
-    flips = 0
+    prejoin(page)  # behind the gate sits a clickable green room
+    driver = driver_on(page, login_timeout_s=0.2)
+    polls = 0
 
-    async def flip() -> None:  # a gate that briefly leaves accounts.google.* every other poll
-        nonlocal flips
-        while True:
-            await asyncio.sleep(0.015)
-            flips += 1
-            if flips % 2:
-                page.show("https://meet.google.com/", "")
-            else:
-                page.show(GATE_URL, "Sign in")
+    async def flapping(_page: FakePage) -> str:
+        # gate, then forever: two clean polls (fewer than _GATE_CLEAR_POLLS), gate again
+        nonlocal polls
+        polls += 1
+        return "needs_login" if polls % 3 == 1 else "prejoin"
 
-    driver = driver_on(page, login_timeout_s=0.3)
-    flipper = asyncio.create_task(flip())
+    driver._detect = flapping  # type: ignore[method-assign]
     states = States()
     try:
         with pytest.raises(LoginTimeoutError):
-            await asyncio.wait_for(driver.join("https://meet.google.com/abc-defg-hij", None, states), 3)
+            await asyncio.wait_for(driver.join(MEET, None, states), 3)
     finally:
-        flipper.cancel()
-        await asyncio.gather(flipper, return_exceptions=True)
         await driver.close()
+    assert polls > 3 * meet_driver._GATE_CLEAR_POLLS  # flapped many times, yet the clock never restarted
     assert states.names == ["needs_login"]
     assert page.automation == []
+
+
+async def test_sign_in_landing_on_meet_home_navigates_back_and_joins(fast_polls):
+    page = FakePage()
+    page.show(GATE_URL, "Sign in", button=["Next"], textbox=["Email or phone"])
+
+    async def goto(url: str, **kwargs: Any) -> None:
+        page.actions.append(("goto", url))
+        if url == MEET and len(page.actions) > 1:  # not the initial navigation
+            prejoin(page)
+            page.url = MEET
+
+    page.goto = goto  # type: ignore[assignment]
+    driver = driver_on(page)
+    states = States()
+    join = asyncio.create_task(driver.join(MEET, "Bot", states))
+    await wait_until(lambda: "needs_login" in states.names)
+    page.show("https://meet.google.com/", "New meeting", button=["New meeting"])  # signed in, Meet home
+    try:
+        await asyncio.wait_for(join, 5)
+        assert states.names == ["needs_login", "joining"]
+        assert page.actions.count(("goto", MEET)) == 2  # initial + back to the meeting after sign-in
+        assert ("click", "Join now") in page.actions
+    finally:
+        await driver.close()
+
+
+async def test_watcher_treats_a_page_that_stays_unreadable_as_a_gate(fast_polls):
+    page = FakePage()
+    driver, states = await joined_driver(page)
+    try:
+        page.locator = lambda _sel: (_ for _ in ()).throw(RuntimeError("page unreadable"))  # type: ignore[assignment]
+        await wait_until(lambda: "needs_login" in states.names)
+    finally:
+        await driver.close()
 
 
 # ------------------------------------------------------------------ 2. gates in the session
@@ -356,6 +387,11 @@ async def test_mcp_app_exposes_only_meeting_tools_by_default():
     assert not {n for n in names if n.startswith("freefall_")}
     via_bridge = {t.name for t in await bridge_with().build_mcp_app().list_tools()}
     assert not {n for n in via_bridge if n.startswith("freefall_")}
+    # Positive control: the opt-in really adds them, so the default-off check is not vacuous.
+    opted_in = {t.name for t in await build_mcp_app(object(), resolve=bridge_with(), include_freefall_tools=True).list_tools()}
+    assert {n for n in opted_in if n.startswith("freefall_")}
+    with pytest.raises(ValueError, match="gated freefall_bridge"):
+        build_mcp_app(resolve=bridge_with(), include_freefall_tools=True)
 
 
 async def test_spreadsheet_headers_and_cells_never_become_formulas():

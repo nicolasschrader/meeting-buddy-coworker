@@ -452,6 +452,8 @@ def build_mcp_app(
         resolve = lambda: fixed  # noqa: E731
     current: Resolver = resolve or get_active_bridge
 
+    if include_freefall_tools and freefall_bridge is None:
+        raise ValueError("freefall_* tools need a gated freefall_bridge")
     freefall_build = None
     if include_freefall_tools:
         try:

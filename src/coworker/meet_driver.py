@@ -25,7 +25,10 @@ if TYPE_CHECKING:  # Playwright is imported lazily so tests and the fake driver 
 
 log = logging.getLogger(__name__)
 
-MeetState = Literal["prejoin", "needs_login", "awaiting_admit", "active", "denied", "ended", "unknown"]
+# "unreadable": the page could not be read at all; "unknown": read, but nothing recognised.
+MeetState = Literal[
+    "prejoin", "needs_login", "awaiting_admit", "active", "denied", "ended", "unknown", "unreadable"
+]
 
 _POLL_S = 1.5
 _WATCH_S = 3.0
@@ -192,7 +195,7 @@ class PlaywrightMeetDriver:
                     raise LoginTimeoutError("Google login was not completed in time")
                 # Passive (never click, type or navigate) until the gate has been gone for several
                 # polls in a row; an unreadable page never counts as "gone".
-                clean_polls = 0 if state in ("needs_login", "unknown") else clean_polls + 1
+                clean_polls = 0 if state in ("needs_login", "unreadable") else clean_polls + 1
                 if clean_polls < _GATE_CLEAR_POLLS:
                     await asyncio.sleep(_POLL_S)
                     continue
@@ -372,12 +375,12 @@ class PlaywrightMeetDriver:
         try:
             captcha_frames = await page.locator('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA" i]').count()
         except Exception:  # page mid-navigation: nothing to act on until the next poll
-            return "unknown"
+            return "unreadable"
         if captcha_frames:
             return "needs_login"
         text = await self._body_text(page)
-        if text is None:  # unreadable: never fail open into "no gate"
-            return "unknown"
+        if text is None:  # never fail open into "no gate"
+            return "unreadable"
         if GATE_TEXT.search(text):
             return "needs_login"
         # Before the text checks: chat or captions in a live call may contain "call ended".
@@ -442,13 +445,13 @@ class PlaywrightMeetDriver:
             log.info("%s toggle not found; treating it as off", device)
 
     async def _gated(self, page: Page) -> bool:
-        # "unknown" (e.g. unreadable text) counts as gated: never click on a page we cannot classify.
-        return await self._detect(page) in ("needs_login", "unknown")
+        # Never click on a page that cannot be read or classified.
+        return await self._detect(page) in ("needs_login", "unknown", "unreadable")
 
     # ------------------------------------------------------------------ in-meeting watch
 
     async def _watch(self, on_state: DriverStateCallback) -> None:
-        gated, clean_polls = False, 0
+        gated, clean_polls, unreadable_polls = False, 0, 0
         while not self._closing:
             await asyncio.sleep(_WATCH_S)
             if self._closing:
@@ -473,6 +476,10 @@ class PlaywrightMeetDriver:
             if state in ("ended", "denied"):
                 await self._report(on_state, "left", "Removed from the meeting or the meeting ended")
                 return
+            # A page that stays unreadable may be hiding a gate: fail closed after a few polls.
+            unreadable_polls = unreadable_polls + 1 if state == "unreadable" else 0
+            if unreadable_polls >= _GATE_CLEAR_POLLS:
+                state = "needs_login"
             if state == "needs_login":
                 # The session pauses the engine: the agent never acts on a sign-in or CAPTCHA page.
                 gated, clean_polls = True, 0
